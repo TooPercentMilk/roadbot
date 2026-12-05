@@ -43,6 +43,7 @@ class MotorTestSettings:
     channels: tuple[int, int]
     motor_type: int
     encoder_polarity: int
+    forward_signs: tuple[int, int] = (1, 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +73,10 @@ def load_settings(path: Path) -> MotorTestSettings:
             channels=(int(motor["left_channel"]), int(motor["right_channel"])),
             motor_type=int(motor.get("motor_type", MOTOR_TYPE_JGB)),
             encoder_polarity=int(motor.get("encoder_polarity", 0)),
+            forward_signs=(
+                int(motor.get("left_forward_sign", 1)),
+                int(motor.get("right_forward_sign", 1)),
+            ),
         )
     except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as error:
         raise ValueError(f"cannot read motor-test settings from {path}: {error}") from error
@@ -88,6 +93,8 @@ def load_settings(path: Path) -> MotorTestSettings:
         raise ValueError("motor type must be in the range 0..3")
     if settings.encoder_polarity not in (0, 1):
         raise ValueError("encoder polarity must be 0 or 1")
+    if any(sign not in (-1, 1) for sign in settings.forward_signs):
+        raise ValueError("forward motor signs must be -1 or 1")
     return settings
 
 

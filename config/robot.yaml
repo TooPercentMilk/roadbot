@@ -24,6 +24,9 @@ motor_controller:
   address: 0x34
   left_channel: 1
   right_channel: 3
+  # Raw controller target signs that move each wheel toward the front of the chassis.
+  left_forward_sign: -1
+  right_forward_sign: 1
   motor_type: 3
   encoder_polarity: 0
 

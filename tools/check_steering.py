@@ -12,7 +12,7 @@ import argparse
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -75,12 +75,7 @@ def load_settings(path: Path) -> SteeringTestSettings:
         raise ValueError("steering BCM GPIO must be in the range 0..27")
     if settings.frequency_hz <= 0:
         raise ValueError("steering PWM frequency must be positive")
-    if not (
-        0
-        < settings.minimum_pulse_us
-        < settings.neutral_pulse_us
-        < settings.maximum_pulse_us
-    ):
+    if not (0 < settings.minimum_pulse_us < settings.neutral_pulse_us < settings.maximum_pulse_us):
         raise ValueError("steering pulses must satisfy 0 < minimum < neutral < maximum")
     return settings
 
@@ -93,14 +88,13 @@ def run_steering_sequence(
     center_hold_s: float,
     sleep: Callable[[float], None] = time.sleep,
     confirm: Callable[[str, int], bool],
+    center_only: bool = False,
 ) -> tuple[SteeringObservation, ...]:
     """Command center/left/right poses and collect physical observations."""
     neutral = servo.neutral_pulse_us
-    poses = (
-        ("center", neutral),
-        ("left", neutral - offset_us),
-        ("right", neutral + offset_us),
-    )
+    poses = [("center", neutral)]
+    if not center_only:
+        poses.extend((("left", neutral - offset_us), ("right", neutral + offset_us)))
     observations: list[SteeringObservation] = []
     try:
         for name, pulse_us in poses:
@@ -127,8 +121,7 @@ def _confirm_position(name: str, pulse_us: int) -> bool:
     }[name]
     try:
         answer = input(
-            f"Did the front wheels {expected}? "
-            f"(command was {name}, {pulse_us} us) [y/N]: "
+            f"Did the front wheels {expected}? (command was {name}, {pulse_us} us) [y/N]: "
         )
     except EOFError:
         return False
@@ -142,6 +135,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--enable-steering",
         action="store_true",
         help="required acknowledgement that the steering linkage will move",
+    )
+    parser.add_argument(
+        "--center-only", action="store_true", help="hold only neutral while you inspect alignment"
+    )
+    parser.add_argument(
+        "--neutral-us", type=int, help="try a neutral pulse in microseconds for this run"
     )
     parser.add_argument(
         "--offset-us",
@@ -165,10 +164,14 @@ def validate_arguments(
 ) -> None:
     if not args.enable_steering:
         parser.error("--enable-steering is required because this test moves the linkage")
-    if not 50 <= args.offset_us <= 500:
-        parser.error("--offset-us must be in the range 50..500")
     if not 0.2 <= args.hold_time <= 3.0:
         parser.error("--hold-time must be in the range 0.2..3.0 seconds")
+    if not settings.minimum_pulse_us < settings.neutral_pulse_us < settings.maximum_pulse_us:
+        parser.error("--neutral-us must be strictly between the configured steering limits")
+    if args.center_only:
+        return
+    if not 50 <= args.offset_us <= 500:
+        parser.error("--offset-us must be in the range 50..500")
     if settings.neutral_pulse_us - args.offset_us < settings.minimum_pulse_us:
         parser.error("left test pulse would exceed the configured minimum")
     if settings.neutral_pulse_us + args.offset_us > settings.maximum_pulse_us:
@@ -182,15 +185,16 @@ def main() -> int:
         settings = load_settings(args.config)
     except ValueError as error:
         parser.error(str(error))
+    if args.neutral_us is not None:
+        settings = replace(settings, neutral_pulse_us=args.neutral_us)
     validate_arguments(parser, args, settings)
 
     print("WARNING: THIS TEST WILL MOVE THE FRONT STEERING LINKAGE.")
     print("Raise the front wheels, stop the drive motors, and keep hands clear.")
     print("Power the servo from its rated supply; connect only its signal to the GPIO.")
-    print(
-        f"BCM GPIO {settings.gpio_bcm}, neutral {settings.neutral_pulse_us} us, "
-        f"test offset +/-{args.offset_us} us."
-    )
+    print(f"BCM GPIO {settings.gpio_bcm}, neutral {settings.neutral_pulse_us} us.")
+    if not args.center_only:
+        print(f"Test offset +/-{args.offset_us} us.")
     print("Starting in 3 seconds. Press Ctrl+C now to cancel.", flush=True)
     try:
         for remaining in (3, 2, 1):
@@ -215,6 +219,7 @@ def main() -> int:
                 hold_s=args.hold_time,
                 center_hold_s=0.5,
                 confirm=_confirm_position,
+                center_only=args.center_only,
             )
     except KeyboardInterrupt:
         print("\nInterrupted; steering was returned to center and PWM disabled.", file=sys.stderr)
@@ -228,8 +233,11 @@ def main() -> int:
         status = "PASS" if observation.confirmed else "FAIL"
         print(f"{status} {observation.name}: command={observation.pulse_us} us")
 
-    if len(observations) == 3 and all(item.confirmed for item in observations):
-        print("PASS: steering centered, moved left and right, and returned to center.")
+    if all(item.confirmed for item in observations):
+        if args.center_only:
+            print("PASS: steering centered at the tested pulse.")
+        else:
+            print("PASS: steering centered, moved left and right, and returned to center.")
         return 0
     print("FAIL: the observed steering motion did not match every command.", file=sys.stderr)
     return 2

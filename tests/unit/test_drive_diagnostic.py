@@ -89,14 +89,28 @@ def drive_cli(monkeypatch):
     return run
 
 
-def test_both_motors_drive_during_left_and_right_steering(drive_cli):
-    status, events = drive_cli("--invert-right-motor", "--invert-steering")
+@pytest.mark.parametrize(
+    "options, forward, reverse, left_pulse, right_pulse",
+    [
+        ((), (-5, 0, 5, 0), (5, 0, -5, 0), 1350, 1650),
+        (
+            ("--no-invert-left-motor", "--invert-right-motor", "--invert-steering"),
+            (5, 0, -5, 0),
+            (-5, 0, 5, 0),
+            1650,
+            1350,
+        ),
+    ],
+)
+def test_both_motors_drive_during_left_and_right_steering(
+    drive_cli, options, forward, reverse, left_pulse, right_pulse
+):
+    status, events = drive_cli(*options)
 
-    forward = (5, 0, -5, 0)
     moving = [event[1] for event in events if event[0] == "motor" and event[1] != STOP]
-    assert moving == [forward, forward, forward, (-5, 0, 5, 0)]
+    assert moving == [forward, forward, forward, reverse]
     turns = [event for event in events if event[0] == "steering" and event[2] != STOP]
-    assert turns == [("steering", 1650, forward), ("steering", 1350, forward)]
+    assert turns == [("steering", left_pulse, forward), ("steering", right_pulse, forward)]
     assert events[-3:] == [("steering", 0, STOP), ("pwm closed",), ("bus closed",)]
     assert status == 0
 
@@ -106,7 +120,7 @@ def test_turn_failure_stops_and_prevents_further_motion(drive_cli, turn_fault, e
     status, events = drive_cli(turn_fault=turn_fault)
 
     assert status == expected_status
-    left_turn = events.index(("steering", 1350, (5, 0, 5, 0)))
+    left_turn = events.index(("steering", 1350, (-5, 0, 5, 0)))
     after_turn = events[left_turn + 1 :]
     assert after_turn[0] == ("motor", STOP)
     assert all(event == ("motor", STOP) for event in after_turn if event[0] == "motor")
@@ -122,4 +136,4 @@ def test_declined_observation_stops_sequence(drive_cli):
     status, events = drive_cli(decline=True)
 
     assert status == 2
-    assert events.count(("motor", (5, 0, 5, 0))) == 1
+    assert events.count(("motor", (-5, 0, 5, 0))) == 1

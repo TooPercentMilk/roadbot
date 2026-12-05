@@ -166,6 +166,18 @@ switch off servo power if you hear continuous buzzing or see mechanical
 binding. The larger documented 1000/2000 us steering positions should wait
 until the safe endpoints are calibrated.
 
+If the front wheels sit off-center under PWM, try a small neutral adjustment
+with the front wheels raised and the drive motors stopped:
+
+```bash
+python tools/check_steering.py --enable-steering --center-only --neutral-us 1525
+```
+
+The test holds that pulse while you inspect both wheels. Try `1475` if `1525`
+moves them farther from straight. Once both wheels line up with the chassis and
+return to the same position after a left or right turn, save the measured pulse
+as `steering.neutral_pulse_us` in `config/robot.yaml`.
+
 ## Combined driving test
 
 Once both bench tests pass, put Roadbot on a clear, level floor with room in
@@ -185,9 +197,12 @@ steering binds or buzzes continuously.
 
 The defaults are `--speed 5` encoder pulses per 10 ms, `--duration 1.0` second of
 drive per maneuver, and `--offset-us 150` from neutral. Both rear encoders must
-show movement during each maneuver and change direction in reverse. If a motor
-or the steering is wired in the opposite direction, use `--invert-left-motor`,
-`--invert-right-motor`, or `--invert-steering` as appropriate for the test.
+show movement during each maneuver and change sign in reverse. Confirm the
+actual direction of travel by eye. The default forward targets are negative on
+M1 (left) and positive on M3 (right), as set in `config/robot.yaml`. Override
+either sign for one run with `--invert-left-motor` or `--invert-right-motor`
+for a negative target, and `--no-invert-left-motor` or `--no-invert-right-motor`
+for a positive target. Use `--invert-steering` if the higher pulse turns left.
 
 ## IMU calibration
 

@@ -61,3 +61,26 @@ def test_sequence_returns_to_center_when_confirmation_is_interrupted() -> None:
         )
 
     assert servo.pulses[-1] == 1500
+
+
+def test_center_only_keeps_tryout_pulse_active_for_observation() -> None:
+    servo = FakeServo()
+    servo.neutral_pulse_us = 1525
+
+    def confirm(name: str, pulse_us: int) -> bool:
+        assert (name, pulse_us) == ("center", 1525)
+        assert servo.pulses == [1525]
+        return True
+
+    observations = check_steering.run_steering_sequence(
+        servo,  # type: ignore[arg-type]
+        offset_us=250,
+        hold_s=1.0,
+        center_hold_s=0.5,
+        sleep=lambda _duration: None,
+        confirm=confirm,
+        center_only=True,
+    )
+
+    assert observations == (check_steering.SteeringObservation("center", 1525, True),)
+    assert servo.pulses == [1525, 1525]

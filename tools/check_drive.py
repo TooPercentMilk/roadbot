@@ -77,11 +77,11 @@ def run_drive_sequence(
         for channel, delta, forward_delta in zip(channels, deltas, forward_deltas):
             ok = delta * forward_delta * direction > 0
             encoders_ok &= ok
-            status = "PASS" if ok else "FAIL"
-            print(f"{status} {name}, M{channel} encoder delta {delta:+d} counts")
+            status = "OK" if ok else "FAIL"
+            print(f"Encoder check {status} for {name.lower()}, M{channel} delta {delta:+d} counts")
 
         if not encoders_ok:
-            print("FAIL: a rear encoder did not move in the expected direction.", file=sys.stderr)
+            print("FAIL: a rear encoder reported no motion or an unexpected sign.", file=sys.stderr)
             return False
         if not confirm(
             f"Did Roadbot {expected}, then stop with the front wheels centered and no binding?"
@@ -107,8 +107,16 @@ def main() -> int:
     parser.add_argument(
         "--offset-us", type=int, default=150, help="steering pulse offset from center (50..250 us)"
     )
-    parser.add_argument("--invert-left-motor", action="store_true", help="negate the left target")
-    parser.add_argument("--invert-right-motor", action="store_true", help="negate the right target")
+    parser.add_argument(
+        "--invert-left-motor",
+        action=argparse.BooleanOptionalAction,
+        help="set the left forward target negative or positive, overriding the config",
+    )
+    parser.add_argument(
+        "--invert-right-motor",
+        action=argparse.BooleanOptionalAction,
+        help="set the right forward target negative or positive, overriding the config",
+    )
     parser.add_argument(
         "--invert-steering", action="store_true", help="use the higher steering pulse for left"
     )
@@ -146,12 +154,21 @@ def main() -> int:
     ):
         parser.error("--offset-us would exceed the configured steering limits")
 
+    left_sign, right_sign = motor.forward_signs
+    if args.invert_left_motor is not None:
+        left_sign = -1 if args.invert_left_motor else 1
+    if args.invert_right_motor is not None:
+        right_sign = -1 if args.invert_right_motor else 1
+    forward_targets = (left_sign * args.speed, right_sign * args.speed)
+
     print("Place Roadbot on a clear, level floor with room to move in both directions.")
-    print("Keep the power switch within reach. Ctrl+C cancels the test.", flush=True)
-    forward_targets = (
-        -args.speed if args.invert_left_motor else args.speed,
-        -args.speed if args.invert_right_motor else args.speed,
+    print(
+        f"Forward targets: M{motor.channels[0]} {forward_targets[0]:+d}, "
+        f"M{motor.channels[1]} {forward_targets[1]:+d}. "
+        f"Steering neutral: {servo.neutral_pulse_us} us."
     )
+    print("Encoder reports track wheel rotation. Confirm chassis direction and steering by eye.")
+    print("Keep the power switch within reach. Ctrl+C cancels the test.", flush=True)
     try:
         with SMBus2Bus(motor.bus) as bus:
             controller = HiwonderMotorController(bus, motor.address)
