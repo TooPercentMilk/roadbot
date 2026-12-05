@@ -166,6 +166,29 @@ switch off servo power if you hear continuous buzzing or see mechanical
 binding. The larger documented 1000/2000 us steering positions should wait
 until the safe endpoints are calibrated.
 
+## Combined driving test
+
+Once both bench tests pass, put Roadbot on a clear, level floor with room in
+front and behind. Keep the power switch within reach and run this on the Pi:
+
+```bash
+python tools/check_drive.py --enable-drive
+```
+
+After you confirm that the front wheels are centered and the area is clear,
+Roadbot runs four short maneuvers. It drives straight forward, steers left while
+rolling, steers right while rolling, then drives straight backward. It commands
+both rear motors to stop, recenters, and asks you to confirm the path and visible
+stop after each maneuver. A failed encoder check or declined confirmation ends
+the test. Ctrl+C also ends the test. Cut power if the car keeps moving or the
+steering binds or buzzes continuously.
+
+The defaults are `--speed 5` encoder pulses per 10 ms, `--duration 1.0` second of
+drive per maneuver, and `--offset-us 150` from neutral. Both rear encoders must
+show movement during each maneuver and change direction in reverse. If a motor
+or the steering is wired in the opposite direction, use `--invert-left-motor`,
+`--invert-right-motor`, or `--invert-steering` as appropriate for the test.
+
 ## IMU calibration
 
 The BMI088 driver uses a +/-250 degree/second gyroscope range. Perform IMU

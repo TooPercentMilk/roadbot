@@ -1,0 +1,125 @@
+import importlib
+import sys
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from roadbot.hardware.motor_controller import ENCODER_TOTAL_REGISTER, MOTOR_FIXED_SPEED_REGISTER
+from roadbot.hardware.steering_servo import PwmSteeringServo
+
+TOOLS_PATH = Path(__file__).resolve().parents[2] / "tools"
+STOP = (0, 0, 0, 0)
+
+
+@pytest.fixture
+def drive_cli(monkeypatch):
+    monkeypatch.syspath_prepend(str(TOOLS_PATH))
+    check_drive = importlib.import_module("check_drive")
+    events = []
+    counts = [0, 0, 0, 0]
+    targets = STOP
+
+    class FakeBus:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc_info):
+            assert targets == STOP
+            events.append(("bus closed",))
+
+        def write_byte_data(self, _address, _register, _value):
+            assert targets == STOP
+
+        def write_block_data(self, _address, register, data):
+            nonlocal targets
+            assert register == MOTOR_FIXED_SPEED_REGISTER
+            targets = tuple(value if value < 128 else value - 256 for value in data)
+            events.append(("motor", targets))
+
+        def write_then_read(self, _address, request, length):
+            assert request == bytes([ENCODER_TOTAL_REGISTER])
+            assert length == 16
+            return b"".join(count.to_bytes(4, "little", signed=True) for count in counts)
+
+    class FakePwm:
+        def __init__(self, *_args, **_kwargs):
+            self._value = 0.0
+
+        @property
+        def value(self):
+            return self._value
+
+        @value.setter
+        def value(self, duty_cycle):
+            self._value = duty_cycle
+            events.append(("steering", round(duty_cycle * 20_000), targets))
+
+        def close(self):
+            assert targets == STOP
+            events.append(("pwm closed",))
+
+    def run(*options, turn_fault=None, decline=False):
+        def sleep(duration):
+            if duration == 1.0 - check_drive.TURN_LEAD_IN_S:
+                if turn_fault == "interrupt":
+                    raise KeyboardInterrupt
+                if turn_fault == "stall":
+                    return
+            for index, target in enumerate(targets):
+                counts[index] += target
+
+        def confirm(_question):
+            assert targets == STOP
+            assert events[-1] == ("steering", 1500, STOP)
+            has_driven = any(event[0] == "motor" and event[1] != STOP for event in events)
+            return not (decline and has_driven)
+
+        monkeypatch.setattr(sys, "argv", ["check_drive.py", "--enable-drive", *options])
+        monkeypatch.setattr(check_drive, "time", SimpleNamespace(sleep=sleep))
+        monkeypatch.setattr(check_drive, "confirm", confirm)
+        monkeypatch.setattr(check_drive, "SMBus2Bus", lambda _bus_number: FakeBus())
+        monkeypatch.setattr(
+            check_drive, "PwmSteeringServo", partial(PwmSteeringServo, pwm_factory=FakePwm)
+        )
+        status = check_drive.main()
+        return status, events
+
+    return run
+
+
+def test_both_motors_drive_during_left_and_right_steering(drive_cli):
+    status, events = drive_cli("--invert-right-motor", "--invert-steering")
+
+    forward = (5, 0, -5, 0)
+    moving = [event[1] for event in events if event[0] == "motor" and event[1] != STOP]
+    assert moving == [forward, forward, forward, (-5, 0, 5, 0)]
+    turns = [event for event in events if event[0] == "steering" and event[2] != STOP]
+    assert turns == [("steering", 1650, forward), ("steering", 1350, forward)]
+    assert events[-3:] == [("steering", 0, STOP), ("pwm closed",), ("bus closed",)]
+    assert status == 0
+
+
+@pytest.mark.parametrize("turn_fault, expected_status", [("interrupt", 130), ("stall", 2)])
+def test_turn_failure_stops_and_prevents_further_motion(drive_cli, turn_fault, expected_status):
+    status, events = drive_cli(turn_fault=turn_fault)
+
+    assert status == expected_status
+    left_turn = events.index(("steering", 1350, (5, 0, 5, 0)))
+    after_turn = events[left_turn + 1 :]
+    assert after_turn[0] == ("motor", STOP)
+    assert all(event == ("motor", STOP) for event in after_turn if event[0] == "motor")
+    assert events[-4:] == [
+        ("steering", 1500, STOP),
+        ("steering", 0, STOP),
+        ("pwm closed",),
+        ("bus closed",),
+    ]
+
+
+def test_declined_observation_stops_sequence(drive_cli):
+    status, events = drive_cli(decline=True)
+
+    assert status == 2
+    assert events.count(("motor", (5, 0, 5, 0))) == 1
