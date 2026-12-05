@@ -17,6 +17,11 @@ from typing import TextIO
 
 import yaml
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+SOURCE_ROOT = REPOSITORY_ROOT / "src"
+if str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
+
 from roadbot.hardware.i2c import SMBus2Bus
 from roadbot.hardware.motor_controller import (
     DEFAULT_I2C_ADDRESS,
