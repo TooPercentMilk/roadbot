@@ -102,6 +102,34 @@ def test_probe_cli_reports_hardware_pulses_and_releases_channel(
     assert not (chip / "pwm0").exists()
 
 
+@pytest.mark.parametrize("action, expected", [("save", 1530), ("quit", 1500)])
+def test_center_calibration_cli_adjusts_and_optionally_saves(
+    pwm_sysfs, tmp_path, monkeypatch, action, expected
+):
+    chip, events = pwm_sysfs
+    script = Path(__file__).resolve().parents[2] / "tools" / "check_steering.py"
+    config = tmp_path / "robot.yaml"
+    original = "steering:\n  gpio_bcm: 12\n  neutral_pulse_us: 1500  # center\n"
+    config.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(
+        sys, "argv",
+        [str(script), "--config", str(config), "--enable-steering", "--calibrate-center"],
+    )
+    replies = iter(["+40", "2500", "1530", action])
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(replies))
+    monkeypatch.setattr("time.sleep", lambda _duration: None)
+
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(script), run_name="__main__")
+
+    assert result.value.code == 0
+    assert [value for name, value in events if name == "duty_cycle"] == [
+        "0", "1500000", "1540000", "1530000", "0",
+    ]
+    assert not (chip / "pwm0").exists()
+    assert config.read_text(encoding="utf-8") == original.replace("1500", str(expected))
+
+
 def test_busy_channel_is_left_to_owner(pwm_sysfs):
     chip, events = pwm_sysfs
     with PwmSteeringServo(12) as owner:

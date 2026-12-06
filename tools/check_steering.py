@@ -6,7 +6,8 @@ the steering servo has no position sensor, the operator confirms each observed
 wheel position. PWM is disabled when the test exits.
 
 Use --probe to compare requested and driver-reported pulses, check repeatability
-around neutral, and observe what happens when PWM stops.
+around neutral, and observe what happens when PWM stops. Use --calibrate-center
+to tune and save the straight-ahead pulse.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from shutil import copymode
+from tempfile import NamedTemporaryFile
 
 import yaml
 
@@ -29,7 +32,6 @@ from roadbot.hardware.steering_servo import (
     SERVO_MAXIMUM_PULSE_US,
     SERVO_MINIMUM_PULSE_US,
     PwmSteeringServo,
-    SteeringServoError,
 )
 
 DEFAULT_CONFIG = REPOSITORY_ROOT / "config" / "robot.yaml"
@@ -160,6 +162,83 @@ def _confirm_position(name: str, pulse_us: int) -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
+def calibrate_center(
+    servo: PwmSteeringServo,
+    *,
+    hold_s: float,
+    prompt: Callable[[str], str] = input,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int | None:
+    """Keep PWM active while the operator aligns the wheels to the chassis."""
+    pulse_us = servo.neutral_pulse_us
+    servo.set_pulse_us(pulse_us)
+    sleep(hold_s)
+    print("Compare the front wheels with the chassis using a straightedge.")
+    while True:
+        entry = prompt(
+            f"Holding {pulse_us} us. Enter a pulse, an adjustment (+40/-40), save, or quit: "
+        ).strip().lower()
+        if entry == "save":
+            return pulse_us
+        if entry == "quit":
+            return None
+        try:
+            candidate = int(entry)
+        except ValueError:
+            print("Enter an integer pulse or signed adjustment, save, or quit.")
+            continue
+        if entry.startswith(("+", "-")):
+            candidate += pulse_us
+        if not servo.minimum_pulse_us < candidate < servo.maximum_pulse_us:
+            print(
+                f"Choose a neutral pulse strictly between {servo.minimum_pulse_us} and "
+                f"{servo.maximum_pulse_us} us."
+            )
+            continue
+        servo.set_pulse_us(candidate)
+        pulse_us = candidate
+        sleep(hold_s)
+
+
+def save_neutral_pulse(path: Path, pulse_us: int) -> None:
+    """Update the steering neutral while preserving the rest of the YAML text."""
+    path = path.resolve()
+    original = path.read_bytes().decode("utf-8")
+    document = yaml.safe_load(original)
+    root = yaml.compose(original, Loader=yaml.SafeLoader)
+    if not isinstance(root, yaml.MappingNode):
+        raise TypeError("robot config must be a YAML mapping")
+    steering = next(
+        (value for key, value in reversed(root.value) if key.value == "steering"), None
+    )
+    if not isinstance(steering, yaml.MappingNode) or not steering.value:
+        raise ValueError("saving requires an explicit steering mapping in the robot config")
+    for key, value in reversed(steering.value):
+        if key.value == "neutral_pulse_us":
+            start, end = value.start_mark.index, value.end_mark.index
+            updated = original[:start] + str(pulse_us) + original[end:]
+            break
+    else:
+        mark = steering.value[0][0].start_mark
+        newline = "\r\n" if "\r\n" in original else "\n"
+        separator = ", " if steering.flow_style else newline + " " * mark.column
+        insertion = f"neutral_pulse_us: {pulse_us}{separator}"
+        updated = original[:mark.index] + insertion + original[mark.index:]
+
+    expected = {**document, "steering": {**document["steering"], "neutral_pulse_us": pulse_us}}
+    if yaml.safe_load(updated) != expected:
+        raise ValueError("editing neutral_pulse_us would change other YAML settings")
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+        try:
+            temporary.write(updated.encode("utf-8"))
+            temporary.close()
+            copymode(path, temporary_path)
+            temporary_path.replace(path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -171,6 +250,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--center-only", action="store_true", help="hold only neutral while you inspect alignment"
+    )
+    mode.add_argument(
+        "--calibrate-center",
+        action="store_true",
+        help="adjust neutral interactively and save it to the robot config",
     )
     mode.add_argument(
         "--probe", action="store_true", help="probe PWM readback and steering repeatability"
@@ -213,7 +297,7 @@ def validate_arguments(
         parser.error("--neutral-us must be strictly between the configured steering limits")
     if args.probe_offsets_us is not None and not args.probe:
         parser.error("--probe-offsets-us requires --probe")
-    if args.center_only:
+    if args.center_only or args.calibrate_center:
         return
     if args.probe:
         offsets_us = args.probe_offsets_us or PROBE_OFFSETS_US
@@ -251,7 +335,7 @@ def main() -> int:
         f"BCM GPIO {settings.gpio_bcm}, {settings.frequency_hz:g} Hz, "
         f"neutral {settings.neutral_pulse_us} us."
     )
-    if not (args.center_only or args.probe):
+    if not (args.center_only or args.probe or args.calibrate_center):
         print(f"Test offset +/-{args.offset_us} us.")
     print("Starting in 3 seconds. Press Ctrl+C now to cancel.", flush=True)
     try:
@@ -271,7 +355,9 @@ def main() -> int:
     )
     try:
         with servo:
-            if args.probe:
+            if args.calibrate_center:
+                calibrated_pulse = calibrate_center(servo, hold_s=args.hold_time)
+            elif args.probe:
                 print(f"RP1 hardware PWM on GPIO{settings.gpio_bcm}.")
                 run_steering_probe(
                     servo,
@@ -280,21 +366,30 @@ def main() -> int:
                 )
                 print("Releasing PWM channel.", flush=True)
                 return 0
-            observations = run_steering_sequence(
-                servo,
-                offset_us=args.offset_us,
-                hold_s=args.hold_time,
-                center_hold_s=0.5,
-                confirm=_confirm_position,
-                center_only=args.center_only,
-            )
+            else:
+                observations = run_steering_sequence(
+                    servo,
+                    offset_us=args.offset_us,
+                    hold_s=args.hold_time,
+                    center_hold_s=0.5,
+                    confirm=_confirm_position,
+                    center_only=args.center_only,
+                )
+        if args.calibrate_center:
+            if calibrated_pulse is None:
+                print("Calibration cancelled.")
+            else:
+                print(f"Selected neutral pulse: {calibrated_pulse} us.")
+                save_neutral_pulse(args.config, calibrated_pulse)
+                print(f"Saved steering.neutral_pulse_us to {args.config}.")
+            return 0
     except (KeyboardInterrupt, EOFError):
-        if args.center_only or args.probe:
+        if args.center_only or args.probe or args.calibrate_center:
             print("\nInterrupted. Steering PWM was disabled.", file=sys.stderr)
         else:
             print("\nInterrupted. Steering was commanded to center and PWM disabled.", file=sys.stderr)
         return 130
-    except (SteeringServoError, OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, TypeError, ValueError, yaml.YAMLError) as error:
         print(f"ERROR: steering test failed: {error}", file=sys.stderr)
         print("Switch off servo power if the linkage is not centered.", file=sys.stderr)
         return 1

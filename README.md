@@ -179,8 +179,19 @@ switch off servo power if you hear continuous buzzing or see mechanical
 binding. The larger documented 1000/2000 us steering positions should wait
 until the safe endpoints are calibrated.
 
-If the front wheels sit off-center under PWM, try a small neutral adjustment
-with the front wheels raised and the drive motors stopped:
+To calibrate straight-ahead steering, raise the front wheels and stop the drive
+motors. Run the interactive calibration:
+
+```bash
+python tools/check_steering.py --enable-steering --calibrate-center
+```
+
+Compare the wheels to the chassis with a straightedge. Enter an absolute pulse
+in microseconds or a signed adjustment such as `+40` or `-40`. Type `save` when
+the wheels point straight ahead to update `steering.neutral_pulse_us` in
+`config/robot.yaml`. Type `quit` to discard the adjustments.
+
+For a one-off neutral check, try a specific pulse:
 
 ```bash
 python tools/check_steering.py --enable-steering --center-only --neutral-us 1525
@@ -198,10 +209,8 @@ python tools/check_steering.py --enable-steering --probe
 The probe identifies the hardware PWM output and compares each requested pulse with
 the driver's duty-cycle readback. It approaches neutral from both directions,
 tries small increments, and pauses after PWM stops so you can watch the horn
-and wheels before Roadbot releases the PWM channel. A scope or logic analyzer can measure the actual
-pulse widths at the servo connector. Once both wheels line up with the chassis
-and return to the same position after a left or right turn, save the neutral
-command as `steering.neutral_pulse_us` in `config/robot.yaml`.
+and wheels before Roadbot releases the PWM channel. A scope or logic analyzer
+can measure the actual pulse widths at the servo connector.
 
 ## Combined driving test
 
