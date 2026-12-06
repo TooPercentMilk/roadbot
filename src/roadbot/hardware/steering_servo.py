@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from math import isfinite
 from typing import Any, Self
+
+from .rp1_pwm import Rp1PwmOutput
 
 DEFAULT_FREQUENCY_HZ = 50.0
 DEFAULT_NEUTRAL_PULSE_US = 1500
@@ -16,7 +19,7 @@ class SteeringServoError(RuntimeError):
 
 
 class PwmSteeringServo:
-    """Control a conventional PWM servo using GPIO Zero on a BCM GPIO pin."""
+    """Control a conventional servo through the Pi 5 hardware PWM peripheral."""
 
     def __init__(
         self,
@@ -30,7 +33,7 @@ class PwmSteeringServo:
     ) -> None:
         if not 0 <= gpio_bcm <= 27:
             raise ValueError("BCM GPIO number must be in the range 0..27")
-        if frequency_hz <= 0:
+        if not isfinite(frequency_hz) or frequency_hz <= 0:
             raise ValueError("PWM frequency must be positive")
         if not 0 < minimum_pulse_us < neutral_pulse_us < maximum_pulse_us:
             raise ValueError("pulse limits must satisfy 0 < minimum < neutral < maximum")
@@ -59,12 +62,7 @@ class PwmSteeringServo:
         if self._pwm is not None:
             return
         try:
-            if self._pwm_factory is None:
-                from gpiozero import PWMOutputDevice
-
-                factory = PWMOutputDevice
-            else:
-                factory = self._pwm_factory
+            factory = self._pwm_factory or Rp1PwmOutput
             self._pwm = factory(
                 self.gpio_bcm,
                 active_high=True,
@@ -107,8 +105,10 @@ class PwmSteeringServo:
         if pwm is None:
             return
         try:
-            pwm.value = 0.0
-            pwm.close()
+            try:
+                pwm.value = 0.0
+            finally:
+                pwm.close()
         except (OSError, RuntimeError, ValueError) as error:
             raise SteeringServoError(f"unable to close steering PWM: {error}") from error
 

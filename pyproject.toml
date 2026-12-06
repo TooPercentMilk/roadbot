@@ -16,7 +16,6 @@ dependencies = [
 
 [project.optional-dependencies]
 hardware = [
-    "gpiozero>=2.0",
     "smbus2>=0.4",
 ]
 training = ["torch>=2.0"]

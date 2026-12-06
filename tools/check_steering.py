@@ -126,8 +126,8 @@ def run_steering_probe(
     observe: Callable[[str], str] = input,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
-    """Hold each request for observation, then stop pulses before closing GPIO."""
-    print("Driver readback is calculated from duty cycle. Use a scope to measure the signal.")
+    """Hold each request for observation, then stop pulses before releasing the channel."""
+    print("Readback is the configured pulse width. Use a scope to measure the signal.")
     for offset_us in PROBE_OFFSETS_US:
         pulse_us = servo.neutral_pulse_us + offset_us
         servo.set_pulse_us(pulse_us)
@@ -139,9 +139,9 @@ def run_steering_probe(
         sleep(hold_s)
         observe("Observe the servo horn and front wheel angles. Press Enter to continue. ")
 
-    print("Stopping PWM while keeping GPIO open. Servo power stays on.", flush=True)
+    print("Stopping pulses while keeping the PWM channel open. Servo power stays on.", flush=True)
     servo.disable()
-    observe("Watch for movement after PWM stops. Press Enter to close GPIO. ")
+    observe("Watch for movement after PWM stops. Press Enter to release the channel. ")
 
 
 def _confirm_position(name: str, pulse_us: int) -> bool:
@@ -261,11 +261,9 @@ def main() -> int:
     try:
         with servo:
             if args.probe:
-                from gpiozero import Device
-
-                print(f"GPIO Zero pin factory: {type(Device.pin_factory).__name__}.")
+                print(f"RP1 hardware PWM on GPIO{settings.gpio_bcm}.")
                 run_steering_probe(servo, hold_s=args.hold_time)
-                print("Closing GPIO.", flush=True)
+                print("Releasing PWM channel.", flush=True)
                 return 0
             observations = run_steering_sequence(
                 servo,

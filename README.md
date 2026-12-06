@@ -67,7 +67,7 @@ remain compatible with libcamera. Create the project virtual environment with
 access to system packages:
 
 ```bash
-sudo apt install -y python3-picamera2 python3-opencv python3-gpiozero python3-lgpio
+sudo apt install -y python3-picamera2 python3-opencv
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 python -m pip install -e '.[hardware,dev]'
@@ -149,6 +149,19 @@ speed and one-second duration.
 
 ## Steering bench test
 
+Both steering and drive checks use Pi 5 hardware PWM on GPIO12 (physical pin
+32). Add this setting to `/boot/firmware/config.txt` on the Pi and reboot:
+
+```ini
+[pi5]
+dtoverlay=pwm,pin=12,func=4
+```
+
+Use `pinctrl get 12` to check that the pin selects PWM0 channel 0. Roadbot
+discovers the header PWM controller and exports the channel for the duration
+of the test. The user running Roadbot needs write access to that controller's
+sysfs export and channel attributes.
+
 This interactive test intentionally moves the front steering linkage. Raise
 the front wheels, stop the drive motors, keep hands clear, and power the servo
 from its rated external supply with a common ground to the Pi. Do not power the
@@ -182,10 +195,10 @@ probe with the wheels raised.
 python tools/check_steering.py --enable-steering --probe
 ```
 
-The probe shows the active pin factory and compares each requested pulse with
+The probe identifies the hardware PWM output and compares each requested pulse with
 the driver's duty-cycle readback. It approaches neutral from both directions,
 tries small increments, and pauses after PWM stops so you can watch the horn
-and wheels before GPIO closes. A scope or logic analyzer can measure the actual
+and wheels before Roadbot releases the PWM channel. A scope or logic analyzer can measure the actual
 pulse widths at the servo connector. Once both wheels line up with the chassis
 and return to the same position after a left or right turn, save the neutral
 command as `steering.neutral_pulse_us` in `config/robot.yaml`.

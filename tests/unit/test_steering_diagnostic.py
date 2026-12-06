@@ -114,7 +114,7 @@ def test_probe_observes_pwm_off_after_both_approaches_and_fine_steps(capsys) -> 
     output = capsys.readouterr().out
     assert "Requested 1505 us (+5 from neutral), driver reports 1400.0 us." in output
     assert "Requested 1700 us (+200 from neutral), driver reports 1600.0 us." in output
-    assert "Stopping PWM while keeping GPIO open." in output
+    assert "Stopping pulses while keeping the PWM channel open." in output
 
 
 def test_probe_rejects_pulses_outside_configured_limits(capsys) -> None:
