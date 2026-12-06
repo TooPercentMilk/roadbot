@@ -174,9 +174,21 @@ python tools/check_steering.py --enable-steering --center-only --neutral-us 1525
 ```
 
 The test holds that pulse while you inspect both wheels. Try `1475` if `1525`
-moves them farther from straight. Once both wheels line up with the chassis and
-return to the same position after a left or right turn, save the measured pulse
-as `steering.neutral_pulse_us` in `config/robot.yaml`.
+moves them farther from straight. The center-only test stops PWM on exit. If
+nearby commands produce the same position, or the wheels move on exit, run the
+probe with the wheels raised.
+
+```bash
+python tools/check_steering.py --enable-steering --probe
+```
+
+The probe shows the active pin factory and compares each requested pulse with
+the driver's duty-cycle readback. It approaches neutral from both directions,
+tries small increments, and pauses after PWM stops so you can watch the horn
+and wheels before GPIO closes. A scope or logic analyzer can measure the actual
+pulse widths at the servo connector. Once both wheels line up with the chassis
+and return to the same position after a left or right turn, save the neutral
+command as `steering.neutral_pulse_us` in `config/robot.yaml`.
 
 ## Combined driving test
 

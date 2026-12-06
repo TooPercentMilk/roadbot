@@ -16,13 +16,22 @@ class FakeServo:
     neutral_pulse_us = 1500
 
     def __init__(self) -> None:
-        self.pulses: list[int] = []
+        self.pulses: list[int | None] = []
 
     def set_pulse_us(self, pulse_us: int) -> None:
         self.pulses.append(pulse_us)
 
     def center(self) -> None:
         self.set_pulse_us(self.neutral_pulse_us)
+
+    def disable(self) -> None:
+        self.pulses.append(None)
+
+    @property
+    def reported_pulse_us(self) -> float:
+        pulse_us = self.pulses[-1]
+        assert pulse_us is not None
+        return pulse_us // 200 * 200
 
 
 def test_sequence_checks_center_left_right_and_finishes_centered() -> None:
@@ -83,4 +92,38 @@ def test_center_only_keeps_tryout_pulse_active_for_observation() -> None:
     )
 
     assert observations == (check_steering.SteeringObservation("center", 1525, True),)
-    assert servo.pulses == [1525, 1525]
+    assert servo.pulses == [1525]
+
+
+def test_probe_observes_pwm_off_after_both_approaches_and_fine_steps(capsys) -> None:
+    servo = FakeServo()
+    observed: list[int | None] = []
+
+    def observe(_prompt: str) -> str:
+        observed.append(servo.pulses[-1])
+        return ""
+
+    check_steering.run_steering_probe(
+        servo,  # type: ignore[arg-type]
+        hold_s=1.0,
+        observe=observe,
+        sleep=lambda _seconds: None,
+    )
+
+    assert observed == [1500, 1300, 1500, 1700, 1500, 1505, 1510, 1520, 1510, 1505, 1500, None]
+    output = capsys.readouterr().out
+    assert "Requested 1505 us (+5 from neutral), driver reports 1400.0 us." in output
+    assert "Requested 1700 us (+200 from neutral), driver reports 1600.0 us." in output
+    assert "Stopping PWM while keeping GPIO open." in output
+
+
+def test_probe_rejects_pulses_outside_configured_limits(capsys) -> None:
+    parser = check_steering.build_parser()
+    args = parser.parse_args(["--enable-steering", "--probe"])
+    settings = check_steering.SteeringTestSettings(12, 50, 1500, 1400, 2000)
+
+    with pytest.raises(SystemExit) as error:
+        check_steering.validate_arguments(parser, args, settings)
+
+    assert error.value.code == 2
+    assert "probe pulses would exceed the configured steering limits" in capsys.readouterr().err

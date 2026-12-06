@@ -4,6 +4,9 @@ The test centers the steering, applies a conservative left pulse, applies a
 conservative right pulse, and returns to center after each movement. Because
 the steering servo has no position sensor, the operator confirms each observed
 wheel position. PWM is disabled when the test exits.
+
+Use --probe to compare requested and driver-reported pulses, check repeatability
+around neutral, and observe what happens when PWM stops.
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ from roadbot.hardware.steering_servo import (
 )
 
 DEFAULT_CONFIG = REPOSITORY_ROOT / "config" / "robot.yaml"
+# At 50 Hz, 200 us spans one percentage point of duty cycle.
+PROBE_OFFSETS_US = (0, -200, 0, 200, 0, 5, 10, 20, 10, 5, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,9 +113,35 @@ def run_steering_sequence(
             if not confirmed:
                 break
     finally:
-        servo.center()
-        sleep(center_hold_s)
+        if not center_only:
+            servo.center()
+            sleep(center_hold_s)
     return tuple(observations)
+
+
+def run_steering_probe(
+    servo: PwmSteeringServo,
+    *,
+    hold_s: float,
+    observe: Callable[[str], str] = input,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Hold each request for observation, then stop pulses before closing GPIO."""
+    print("Driver readback is calculated from duty cycle. Use a scope to measure the signal.")
+    for offset_us in PROBE_OFFSETS_US:
+        pulse_us = servo.neutral_pulse_us + offset_us
+        servo.set_pulse_us(pulse_us)
+        print(
+            f"Requested {pulse_us} us ({offset_us:+d} from neutral), "
+            f"driver reports {servo.reported_pulse_us:.1f} us.",
+            flush=True,
+        )
+        sleep(hold_s)
+        observe("Observe the servo horn and front wheel angles. Press Enter to continue. ")
+
+    print("Stopping PWM while keeping GPIO open. Servo power stays on.", flush=True)
+    servo.disable()
+    observe("Watch for movement after PWM stops. Press Enter to close GPIO. ")
 
 
 def _confirm_position(name: str, pulse_us: int) -> bool:
@@ -136,8 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="required acknowledgement that the steering linkage will move",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--center-only", action="store_true", help="hold only neutral while you inspect alignment"
+    )
+    mode.add_argument(
+        "--probe", action="store_true", help="probe PWM readback and steering repeatability"
     )
     parser.add_argument(
         "--neutral-us", type=int, help="try a neutral pulse in microseconds for this run"
@@ -170,6 +205,15 @@ def validate_arguments(
         parser.error("--neutral-us must be strictly between the configured steering limits")
     if args.center_only:
         return
+    if args.probe:
+        lowest_pulse_us = settings.neutral_pulse_us + min(PROBE_OFFSETS_US)
+        highest_pulse_us = settings.neutral_pulse_us + max(PROBE_OFFSETS_US)
+        if (
+            lowest_pulse_us < settings.minimum_pulse_us
+            or highest_pulse_us > settings.maximum_pulse_us
+        ):
+            parser.error("probe pulses would exceed the configured steering limits")
+        return
     if not 50 <= args.offset_us <= 500:
         parser.error("--offset-us must be in the range 50..500")
     if settings.neutral_pulse_us - args.offset_us < settings.minimum_pulse_us:
@@ -192,8 +236,11 @@ def main() -> int:
     print("WARNING: THIS TEST WILL MOVE THE FRONT STEERING LINKAGE.")
     print("Raise the front wheels, stop the drive motors, and keep hands clear.")
     print("Power the servo from its rated supply; connect only its signal to the GPIO.")
-    print(f"BCM GPIO {settings.gpio_bcm}, neutral {settings.neutral_pulse_us} us.")
-    if not args.center_only:
+    print(
+        f"BCM GPIO {settings.gpio_bcm}, {settings.frequency_hz:g} Hz, "
+        f"neutral {settings.neutral_pulse_us} us."
+    )
+    if not (args.center_only or args.probe):
         print(f"Test offset +/-{args.offset_us} us.")
     print("Starting in 3 seconds. Press Ctrl+C now to cancel.", flush=True)
     try:
@@ -213,6 +260,13 @@ def main() -> int:
     )
     try:
         with servo:
+            if args.probe:
+                from gpiozero import Device
+
+                print(f"GPIO Zero pin factory: {type(Device.pin_factory).__name__}.")
+                run_steering_probe(servo, hold_s=args.hold_time)
+                print("Closing GPIO.", flush=True)
+                return 0
             observations = run_steering_sequence(
                 servo,
                 offset_us=args.offset_us,
@@ -221,8 +275,11 @@ def main() -> int:
                 confirm=_confirm_position,
                 center_only=args.center_only,
             )
-    except KeyboardInterrupt:
-        print("\nInterrupted; steering was returned to center and PWM disabled.", file=sys.stderr)
+    except (KeyboardInterrupt, EOFError):
+        if args.center_only or args.probe:
+            print("\nInterrupted. Steering PWM was disabled.", file=sys.stderr)
+        else:
+            print("\nInterrupted. Steering was commanded to center and PWM disabled.", file=sys.stderr)
         return 130
     except (SteeringServoError, OSError, RuntimeError, ValueError) as error:
         print(f"ERROR: steering test failed: {error}", file=sys.stderr)

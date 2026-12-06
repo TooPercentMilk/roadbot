@@ -48,6 +48,13 @@ class PwmSteeringServo:
     def is_open(self) -> bool:
         return self._pwm is not None
 
+    @property
+    def reported_pulse_us(self) -> float:
+        """Convert the PWM driver's duty-cycle readback to a nominal pulse width."""
+        if self._pwm is None:
+            raise SteeringServoError("steering servo is not open")
+        return self._pwm.value * 1_000_000.0 / self.frequency_hz
+
     def open(self) -> None:
         if self._pwm is not None:
             return

@@ -63,6 +63,14 @@ def test_servo_rejects_pulses_outside_limits_without_changing_output() -> None:
     assert pwm.values == [0.0]
 
 
+def test_servo_reports_pulse_from_driver_duty_cycle() -> None:
+    pwm = FakePwm(12, active_high=True, initial_value=0.0, frequency=50.0)
+    with PwmSteeringServo(12, pwm_factory=lambda *_args, **_kwargs: pwm) as servo:
+        servo.center()
+        pwm.value = 0.07  # Simulate a driver that truncates duty cycle to whole percentages.
+        assert servo.reported_pulse_us == pytest.approx(1400.0)
+
+
 def test_servo_requires_open_before_command() -> None:
     servo = PwmSteeringServo(12, pwm_factory=FakePwm)
 
