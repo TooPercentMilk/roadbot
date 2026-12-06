@@ -75,10 +75,22 @@ def test_default_servo_uses_header_channel_and_preserves_fine_steps(pwm_sysfs):
     assert not channel.exists()
 
 
-def test_probe_cli_reports_hardware_pulses_and_releases_channel(pwm_sysfs, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ([], "Requested 1505 us (+5 from neutral), driver reports 1505.0 us."),
+        (
+            ["--probe-offsets-us", "0", "25", "-50", "0"],
+            "Requested 1450 us (-50 from neutral), driver reports 1450.0 us.",
+        ),
+    ],
+)
+def test_probe_cli_reports_hardware_pulses_and_releases_channel(
+    pwm_sysfs, monkeypatch, capsys, options, expected
+):
     chip, _ = pwm_sysfs
     script = Path(__file__).resolve().parents[2] / "tools" / "check_steering.py"
-    monkeypatch.setattr(sys, "argv", [str(script), "--enable-steering", "--probe"])
+    monkeypatch.setattr(sys, "argv", [str(script), "--enable-steering", "--probe", *options])
     monkeypatch.setattr("builtins.input", lambda _prompt: "")
     monkeypatch.setattr("time.sleep", lambda _duration: None)
     with pytest.raises(SystemExit) as result:
@@ -86,7 +98,7 @@ def test_probe_cli_reports_hardware_pulses_and_releases_channel(pwm_sysfs, monke
     assert result.value.code == 0
     output = capsys.readouterr().out
     assert "RP1 hardware PWM on GPIO12" in output
-    assert "Requested 1505 us (+5 from neutral), driver reports 1505.0 us." in output
+    assert expected in output
     assert not (chip / "pwm0").exists()
 
 

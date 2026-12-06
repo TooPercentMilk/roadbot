@@ -123,12 +123,13 @@ def run_steering_probe(
     servo: PwmSteeringServo,
     *,
     hold_s: float,
+    offsets_us: tuple[int, ...] = PROBE_OFFSETS_US,
     observe: Callable[[str], str] = input,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Hold each request for observation, then stop pulses before releasing the channel."""
     print("Readback is the configured pulse width. Use a scope to measure the signal.")
-    for offset_us in PROBE_OFFSETS_US:
+    for offset_us in offsets_us:
         pulse_us = servo.neutral_pulse_us + offset_us
         servo.set_pulse_us(pulse_us)
         print(
@@ -175,6 +176,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--probe", action="store_true", help="probe PWM readback and steering repeatability"
     )
     parser.add_argument(
+        "--probe-offsets-us",
+        type=int,
+        nargs="+",
+        metavar="OFFSET",
+        help="custom sequence of signed pulse offsets from neutral for --probe",
+    )
+    parser.add_argument(
         "--neutral-us", type=int, help="try a neutral pulse in microseconds for this run"
     )
     parser.add_argument(
@@ -203,11 +211,14 @@ def validate_arguments(
         parser.error("--hold-time must be in the range 0.2..3.0 seconds")
     if not settings.minimum_pulse_us < settings.neutral_pulse_us < settings.maximum_pulse_us:
         parser.error("--neutral-us must be strictly between the configured steering limits")
+    if args.probe_offsets_us is not None and not args.probe:
+        parser.error("--probe-offsets-us requires --probe")
     if args.center_only:
         return
     if args.probe:
-        lowest_pulse_us = settings.neutral_pulse_us + min(PROBE_OFFSETS_US)
-        highest_pulse_us = settings.neutral_pulse_us + max(PROBE_OFFSETS_US)
+        offsets_us = args.probe_offsets_us or PROBE_OFFSETS_US
+        lowest_pulse_us = settings.neutral_pulse_us + min(offsets_us)
+        highest_pulse_us = settings.neutral_pulse_us + max(offsets_us)
         if (
             lowest_pulse_us < settings.minimum_pulse_us
             or highest_pulse_us > settings.maximum_pulse_us
@@ -262,7 +273,11 @@ def main() -> int:
         with servo:
             if args.probe:
                 print(f"RP1 hardware PWM on GPIO{settings.gpio_bcm}.")
-                run_steering_probe(servo, hold_s=args.hold_time)
+                run_steering_probe(
+                    servo,
+                    hold_s=args.hold_time,
+                    offsets_us=tuple(args.probe_offsets_us or PROBE_OFFSETS_US),
+                )
                 print("Releasing PWM channel.", flush=True)
                 return 0
             observations = run_steering_sequence(

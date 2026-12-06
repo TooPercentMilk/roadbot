@@ -117,9 +117,10 @@ def test_probe_observes_pwm_off_after_both_approaches_and_fine_steps(capsys) -> 
     assert "Stopping pulses while keeping the PWM channel open." in output
 
 
-def test_probe_rejects_pulses_outside_configured_limits(capsys) -> None:
+@pytest.mark.parametrize("options", [[], ["--probe-offsets-us", "0", "-101"]])
+def test_probe_rejects_pulses_outside_configured_limits(capsys, options) -> None:
     parser = check_steering.build_parser()
-    args = parser.parse_args(["--enable-steering", "--probe"])
+    args = parser.parse_args(["--enable-steering", "--probe", *options])
     settings = check_steering.SteeringTestSettings(12, 50, 1500, 1400, 2000)
 
     with pytest.raises(SystemExit) as error:
