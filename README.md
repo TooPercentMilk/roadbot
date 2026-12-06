@@ -226,7 +226,7 @@ Roadbot runs four short maneuvers. It drives straight forward, steers left while
 rolling, steers right while rolling, then drives straight backward. After each
 maneuver it sends zero speed, recenters, and samples both rear encoders before
 asking you to confirm the path and visible stop. It logs the encoder changes
-during an initial 150 ms settling interval and two 100 ms observation windows.
+during `STOP_GRACE_S` and two 100 ms observation windows.
 If either wheel changes by more than two counts in either observation window,
 the test aborts and sends zero speed again. Ctrl+C also ends the test. Cut power
 if the wheels keep turning or the steering binds or buzzes continuously.
@@ -252,6 +252,46 @@ M1 (left) and positive on M3 (right), as set in `config/robot.yaml`. Override
 either sign for one run with `--invert-left-motor` or `--invert-right-motor`
 for a negative target, and `--no-invert-left-motor` or `--no-invert-right-motor`
 for a positive target. Use `--invert-steering` if the higher pulse turns left.
+
+### Compare stop timing and capture I2C
+
+With the wheels still raised, run the motor-only bench test at both delays. Use
+a fresh trace filename for each run to preserve both successful and failed stops.
+
+```bash
+python tools/check_drive.py --enable-drive --bench motors --duration 0.5 \
+  --stop-read-delay-ms 0 --i2c-trace /tmp/roadbot-stop-0ms.jsonl
+python tools/check_drive.py --enable-drive --bench motors --duration 0.5 \
+  --stop-read-delay-ms 50 --i2c-trace /tmp/roadbot-stop-50ms.jsonl
+```
+
+The delay starts after the zero-speed write returns and ends before the first
+encoder read. `STOP_GRACE_S` starts later, during stop verification. A delayed
+first read means the maneuver's reported encoder delta includes motion during
+that delay. Keep the same speed, duration, and grace period across runs. The
+default delay is zero.
+
+The JSONL trace is written after cleanup. Find `maneuver_start` and
+`stop_check` for the step and result. The zero-speed write to `0x34` has the
+request bytes `33 00 00 00 00`, and encoder reads start with `3c`. `stop_sample`
+lines show motion during each observation window. `cleanup_stop` marks the final
+zero-speed write, including the retry after a failed check. `status: ok` means
+the Linux I2C call returned successfully. The trace covers this process's calls.
+
+For a system-wide Linux capture, install `trace-cmd` on the Pi if needed. In a
+second terminal, start the capture, run the diagnostic in the first terminal,
+then press Ctrl+C in the capture terminal once the diagnostic has exited:
+
+```bash
+sudo trace-cmd record -C mono -e i2c -e smbus -o /tmp/roadbot-i2c.dat
+sudo trace-cmd report -i /tmp/roadbot-i2c.dat > /tmp/roadbot-i2c.txt
+```
+
+Use a new `.dat` filename for each comparison. This requires the Pi kernel's
+I2C and SMBus tracepoints. With the `mono` clock, compare the report timestamps
+in seconds to `monotonic_ns` in the JSONL divided by 1,000,000,000. Look for the
+stop write, transfer result, and any later nonzero write to the motor controller.
+Use a logic analyzer on SDA/SCL to observe physical signaling and ACK bits.
 
 ## IMU calibration
 

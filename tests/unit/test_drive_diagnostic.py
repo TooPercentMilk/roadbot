@@ -1,6 +1,7 @@
 import importlib
 import sys
 from functools import partial
+from json import loads
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ def drive_cli(monkeypatch):
     monkeypatch.syspath_prepend(str(TOOLS_PATH))
     check_drive = importlib.import_module("check_drive")
     events = []
+    timing = []
     counts = [0, 0, 0, 0]
     targets = STOP
     ignore_next_stop = False
@@ -37,6 +39,7 @@ def drive_cli(monkeypatch):
             nonlocal targets, ignore_next_stop
             assert register == MOTOR_FIXED_SPEED_REGISTER
             requested_targets = tuple(value if value < 128 else value - 256 for value in data)
+            timing.append(("targets", requested_targets))
             if ignore_next_stop and targets != STOP and requested_targets == STOP:
                 ignore_next_stop = False
                 events.append(("ignored stop",))
@@ -47,6 +50,7 @@ def drive_cli(monkeypatch):
         def write_then_read(self, _address, request, length):
             assert request == bytes([ENCODER_TOTAL_REGISTER])
             assert length == 16
+            timing.append(("read",))
             return b"".join(count.to_bytes(4, "little", signed=True) for count in counts)
 
     class FakePwm:
@@ -71,6 +75,7 @@ def drive_cli(monkeypatch):
         ignore_next_stop = miss_stop
 
         def sleep(duration):
+            timing.append(("sleep", duration))
             if duration == 1.0 - check_drive.TURN_LEAD_IN_S:
                 if turn_fault == "interrupt":
                     raise KeyboardInterrupt
@@ -97,7 +102,7 @@ def drive_cli(monkeypatch):
         status = check_drive.main()
         return status, events
 
-    return run
+    return SimpleNamespace(run=run, timing=timing)
 
 
 @pytest.mark.parametrize(
@@ -116,7 +121,7 @@ def drive_cli(monkeypatch):
 def test_both_motors_drive_during_left_and_right_steering(
     drive_cli, options, forward, reverse, left_pulse, right_pulse
 ):
-    status, events = drive_cli(*options)
+    status, events = drive_cli.run(*options)
 
     moving = [event[1] for event in events if event[0] == "motor" and event[1] != STOP]
     assert moving == [forward, forward, forward, reverse]
@@ -128,7 +133,7 @@ def test_both_motors_drive_during_left_and_right_steering(
 
 @pytest.mark.parametrize("turn_fault, expected_status", [("interrupt", 130), ("stall", 2)])
 def test_turn_failure_stops_and_prevents_further_motion(drive_cli, turn_fault, expected_status):
-    status, events = drive_cli(turn_fault=turn_fault)
+    status, events = drive_cli.run(turn_fault=turn_fault)
 
     assert status == expected_status
     left_turn = events.index(("steering", 1350, (-5, 0, 5, 0)))
@@ -144,14 +149,14 @@ def test_turn_failure_stops_and_prevents_further_motion(drive_cli, turn_fault, e
 
 
 def test_declined_observation_stops_sequence(drive_cli):
-    status, events = drive_cli(decline=True)
+    status, events = drive_cli.run(decline=True)
 
     assert status == 2
     assert events.count(("motor", (-5, 0, 5, 0))) == 1
 
 
 def test_ignored_zero_write_is_detected_and_retried_before_prompt(drive_cli, capsys):
-    status, events = drive_cli(miss_stop=True)
+    status, events = drive_cli.run(miss_stop=True)
 
     assert status == 2
     assert events.count(("motor", (-5, 0, 5, 0))) == 1
@@ -164,9 +169,44 @@ def test_ignored_zero_write_is_detected_and_retried_before_prompt(drive_cli, cap
 
 
 def test_motor_only_bench_leaves_steering_pwm_unused(drive_cli):
-    status, events = drive_cli("--bench", "motors")
+    status, events = drive_cli.run("--bench", "motors")
 
     assert status == 0
     assert all(event[0] not in ("steering", "pwm closed") for event in events)
     moving = [event[1] for event in events if event[0] == "motor" and event[1] != STOP]
     assert moving == [(-5, 0, 5, 0)] * 3 + [(5, 0, -5, 0)]
+
+
+@pytest.mark.parametrize("miss_stop", [False, True])
+def test_stop_delay_and_i2c_trace(drive_cli, tmp_path, miss_stop):
+    trace_file = tmp_path / "drive.jsonl"
+    status, _ = drive_cli.run(
+        "--bench",
+        "motors",
+        "--stop-read-delay-ms",
+        "50",
+        "--i2c-trace",
+        str(trace_file),
+        miss_stop=miss_stop,
+    )
+
+    assert status == (2 if miss_stop else 0)
+    timing = drive_cli.timing
+    moving = timing.index(("targets", (-5, 0, 5, 0)))
+    first_stop = timing.index(("targets", STOP), moving + 1)
+    assert timing[first_stop + 1 : first_stop + 3] == [("sleep", 0.05), ("read",)]
+
+    records = [loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+    assert records[0]["stop_read_delay_ms"] == 50
+    drive = next(i for i, record in enumerate(records) if record["event"] == "maneuver_start")
+    i2c = [record for record in records[drive:] if record["event"] == "i2c"]
+    assert (i2c[2]["address"], i2c[2]["request_hex"], i2c[2]["status"]) == (
+        "0x34",
+        "33 00 00 00 00",
+        "ok",
+    )
+    assert i2c[3]["request_hex"] == "3c"
+    assert len(bytes.fromhex(i2c[3]["response_hex"])) == 16
+    assert next(r for r in records if r["event"] == "stop_check")["passed"] == (not miss_stop)
+    assert records[-2]["event"] == "cleanup_stop"
+    assert records[-1]["request_hex"] == "33 00 00 00 00"
