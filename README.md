@@ -223,11 +223,26 @@ python tools/check_drive.py --enable-drive
 
 After you confirm that the front wheels are centered and the area is clear,
 Roadbot runs four short maneuvers. It drives straight forward, steers left while
-rolling, steers right while rolling, then drives straight backward. It commands
-both rear motors to stop, recenters, and asks you to confirm the path and visible
-stop after each maneuver. A failed encoder check or declined confirmation ends
-the test. Ctrl+C also ends the test. Cut power if the car keeps moving or the
-steering binds or buzzes continuously.
+rolling, steers right while rolling, then drives straight backward. After each
+maneuver it sends zero speed, recenters, and samples both rear encoders before
+asking you to confirm the path and visible stop. It logs the encoder changes
+during an initial 150 ms settling interval and two 100 ms observation windows.
+If either wheel changes by more than two counts in either observation window,
+the test aborts and sends zero speed again. Ctrl+C also ends the test. Cut power
+if the wheels keep turning or the steering binds or buzzes continuously.
+
+If the motors ever continue running after a stop command, debug with all four
+wheels securely raised and the motor power switch within reach:
+
+```bash
+python tools/check_drive.py --enable-drive --bench motors --duration 0.5
+python tools/check_drive.py --enable-drive --bench combined --duration 0.5
+```
+
+The first command runs three forward pulses and one reverse pulse without
+opening steering PWM. The second exercises the original steering sequence with
+the wheels raised. Compare the `Post-stop` encoder lines between modes before
+resuming floor tests.
 
 The defaults are `--speed 5` encoder pulses per 10 ms, `--duration 1.0` second of
 drive per maneuver, and `--offset-us 150` from neutral. Both rear encoders must

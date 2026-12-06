@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
@@ -15,6 +16,7 @@ from check_steering import load_settings as load_steering_settings
 from roadbot.hardware.i2c import SMBus2Bus
 from roadbot.hardware.motor_controller import (
     MOTOR_TYPE_WITHOUT_ENCODER,
+    EncoderCounts,
     HiwonderMotorController,
     MotorControllerError,
 )
@@ -22,6 +24,9 @@ from roadbot.hardware.steering_servo import PwmSteeringServo, SteeringServoError
 
 TURN_LEAD_IN_S = 0.25
 SETTLE_S = 0.35
+STOP_GRACE_S = 0.15
+STOP_WINDOW_S = 0.10
+STOP_TOLERANCE_COUNTS = 2
 
 
 def confirm(question: str) -> bool:
@@ -31,24 +36,71 @@ def confirm(question: str) -> bool:
         return False
 
 
+def encoder_deltas(
+    before: EncoderCounts, after: EncoderCounts, channels: tuple[int, int]
+) -> tuple[int, ...]:
+    return tuple(
+        counter_delta(after.channel(channel), before.channel(channel)) for channel in channels
+    )
+
+
+def verify_stop(
+    controller: HiwonderMotorController, at_stop: EncoderCounts, channels: tuple[int, int]
+) -> bool:
+    """Log coast-down and require two quiet windows before prompting the operator."""
+    previous = at_stop
+    for label, interval in (
+        ("settling", STOP_GRACE_S),
+        ("window 1", STOP_WINDOW_S),
+        ("window 2", STOP_WINDOW_S),
+    ):
+        time.sleep(interval)
+        current = controller.read_encoder_counts()
+        deltas = encoder_deltas(previous, current, channels)
+        details = ", ".join(f"M{channel} {delta:+d}" for channel, delta in zip(channels, deltas))
+        print(f"Post-stop {label}: {details} counts", flush=True)
+        if label != "settling" and any(abs(delta) > STOP_TOLERANCE_COUNTS for delta in deltas):
+            print(
+                "FAIL: rear encoders still show motion after zero speed. Retrying the stop. "
+                "Cut motor power if the wheels keep turning.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        previous = current
+    return True
+
+
 def run_drive_sequence(
     controller: HiwonderMotorController,
-    servo: PwmSteeringServo,
+    servo: PwmSteeringServo | None,
     channels: tuple[int, int],
     forward_targets: tuple[int, int],
     *,
     duration_s: float,
     left_offset_us: int,
+    bench: bool = False,
 ) -> bool:
     """Run four maneuvers, checking rear encoders and asking about the path."""
-    maneuvers = (
-        ("Straight forward", 1, 0, "drive straight forward"),
-        ("Forward left arc", 1, left_offset_us, "roll forward and then arc left"),
-        ("Forward right arc", 1, -left_offset_us, "roll forward and then arc right"),
-        ("Straight reverse", -1, 0, "drive straight backward"),
-    )
+    forward = ("Straight forward", 1, 0, "drive straight forward", "stay centered")
+    reverse = ("Straight reverse", -1, 0, "drive straight backward", "stay centered")
+    if servo is None:
+        maneuvers = (forward, forward, forward, reverse)
+    else:
+        maneuvers = (
+            forward,
+            ("Forward left arc", 1, left_offset_us, "roll forward and then arc left", "turn left"),
+            (
+                "Forward right arc",
+                1,
+                -left_offset_us,
+                "roll forward and then arc right",
+                "turn right",
+            ),
+            reverse,
+        )
     forward_deltas: tuple[int, ...] | None = None
-    for name, direction, offset_us, expected in maneuvers:
+    for name, direction, offset_us, expected, steering_motion in maneuvers:
         targets = [0, 0, 0, 0]
         for channel, target in zip(channels, forward_targets):
             targets[channel - 1] = direction * target
@@ -57,7 +109,7 @@ def run_drive_sequence(
         before = controller.read_encoder_counts()
         try:
             controller.set_motor_speeds(cast(tuple[int, int, int, int], tuple(targets)))
-            if offset_us:
+            if servo is not None and offset_us:
                 time.sleep(TURN_LEAD_IN_S)
                 before = controller.read_encoder_counts()
                 servo.set_pulse_us(servo.neutral_pulse_us + offset_us)
@@ -66,11 +118,11 @@ def run_drive_sequence(
             controller.stop()
 
         after = controller.read_encoder_counts()
-        servo.center()
-        time.sleep(SETTLE_S)
-        deltas = tuple(
-            counter_delta(after.channel(channel), before.channel(channel)) for channel in channels
-        )
+        if servo is not None:
+            servo.center()
+        if not verify_stop(controller, after, channels):
+            return False
+        deltas = encoder_deltas(before, after, channels)
         if forward_deltas is None:
             forward_deltas = deltas
         encoders_ok = True
@@ -83,9 +135,16 @@ def run_drive_sequence(
         if not encoders_ok:
             print("FAIL: a rear encoder reported no motion or an unexpected sign.", file=sys.stderr)
             return False
-        if not confirm(
-            f"Did Roadbot {expected}, then stop with the front wheels centered and no binding?"
-        ):
+        if bench:
+            wheel_direction = "forward" if direction > 0 else "backward"
+            question = f"Did both rear wheels rotate {wheel_direction} and stop?"
+            if servo is not None:
+                question += f" Did the front wheels {steering_motion} and finish centered?"
+        else:
+            question = (
+                f"Did Roadbot {expected}, then stop with the front wheels centered and no binding?"
+            )
+        if not confirm(question):
             print(f"FAIL: {name.lower()} was not confirmed.", file=sys.stderr)
             return False
 
@@ -97,6 +156,11 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument(
         "--enable-drive", action="store_true", help="required acknowledgement that Roadbot moves"
+    )
+    parser.add_argument(
+        "--bench",
+        choices=("motors", "combined"),
+        help="raise all wheels and test stop behavior with or without steering PWM",
     )
     parser.add_argument(
         "--speed", type=int, default=5, help="motor target in encoder pulses per 10 ms (1..8)"
@@ -131,22 +195,25 @@ def main() -> int:
     if not 50 <= args.offset_us <= 250:
         parser.error("--offset-us must be in the range 50..250")
 
+    servo = None
     try:
         motor = load_motor_settings(args.config)
-        steering = load_steering_settings(args.config)
-        servo = PwmSteeringServo(
-            steering.gpio_bcm,
-            frequency_hz=steering.frequency_hz,
-            neutral_pulse_us=steering.neutral_pulse_us,
-            minimum_pulse_us=steering.minimum_pulse_us,
-            maximum_pulse_us=steering.maximum_pulse_us,
-        )
+        if args.bench != "motors":
+            steering = load_steering_settings(args.config)
+            servo = PwmSteeringServo(
+                steering.gpio_bcm,
+                frequency_hz=steering.frequency_hz,
+                neutral_pulse_us=steering.neutral_pulse_us,
+                minimum_pulse_us=steering.minimum_pulse_us,
+                maximum_pulse_us=steering.maximum_pulse_us,
+            )
     except ValueError as error:
         parser.error(str(error))
     if motor.motor_type == MOTOR_TYPE_WITHOUT_ENCODER:
         parser.error("the drive test requires rear motor encoders")
     if (
-        min(
+        servo is not None
+        and min(
             servo.neutral_pulse_us - servo.minimum_pulse_us,
             servo.maximum_pulse_us - servo.neutral_pulse_us,
         )
@@ -161,25 +228,36 @@ def main() -> int:
         right_sign = -1 if args.invert_right_motor else 1
     forward_targets = (left_sign * args.speed, right_sign * args.speed)
 
-    print("Place Roadbot on a clear, level floor with room to move in both directions.")
+    if args.bench:
+        print("Support Roadbot securely with all wheels clear of the ground.")
+    else:
+        print("Place Roadbot on a clear, level floor with room to move in both directions.")
     print(
         f"Forward targets: M{motor.channels[0]} {forward_targets[0]:+d}, "
-        f"M{motor.channels[1]} {forward_targets[1]:+d}. "
-        f"Steering neutral: {servo.neutral_pulse_us} us."
+        f"M{motor.channels[1]} {forward_targets[1]:+d}."
     )
-    print("Encoder reports track wheel rotation. Confirm chassis direction and steering by eye.")
+    if servo is None:
+        print("Motor-only mode leaves steering PWM untouched.")
+    else:
+        print(f"Steering neutral: {servo.neutral_pulse_us} us.")
+    print("Confirm the expected motion by eye.")
     print("Keep the power switch within reach. Ctrl+C cancels the test.", flush=True)
     try:
         with SMBus2Bus(motor.bus) as bus:
             controller = HiwonderMotorController(bus, motor.address)
             controller.stop()
-            with servo:
+            with servo if servo is not None else nullcontext():
                 try:
                     controller.configure_encoder(motor.motor_type, motor.encoder_polarity)
                     time.sleep(2.0)
-                    servo.center()
-                    time.sleep(SETTLE_S)
-                    if not confirm("Are the front wheels centered and quiet, and the area clear?"):
+                    if servo is not None:
+                        servo.center()
+                        time.sleep(SETTLE_S)
+                    if args.bench:
+                        ready = "Are all wheels off the ground and clear?"
+                    else:
+                        ready = "Are the front wheels centered and quiet, and the area clear?"
+                    if not confirm(ready):
                         print("Cancelled before driving.")
                         return 2
                     passed = run_drive_sequence(
@@ -189,14 +267,16 @@ def main() -> int:
                         forward_targets,
                         duration_s=args.duration,
                         left_offset_us=args.offset_us if args.invert_steering else -args.offset_us,
+                        bench=args.bench is not None,
                     )
                 finally:
                     # Attempt both cleanup commands before closing the hardware interfaces.
                     try:
                         controller.stop()
                     finally:
-                        servo.center()
-                        time.sleep(SETTLE_S)
+                        if servo is not None:
+                            servo.center()
+                            time.sleep(SETTLE_S)
     except KeyboardInterrupt:
         print("\nDrive test interrupted. Verify that Roadbot stopped.", file=sys.stderr)
         return 130
@@ -208,7 +288,7 @@ def main() -> int:
         return 1
     if not passed:
         return 2
-    print("PASS: all four maneuvers matched the observed path and rear encoder feedback.")
+    print("PASS: all four steps matched the expected motion and passed the encoder stop checks.")
     return 0
 
 
